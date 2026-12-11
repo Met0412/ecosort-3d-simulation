@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>EcoSort - Simulasi 3D Pemilah Sampah Otomatis</title>
+    <style>
+        * {
+            box-sizing: border-box
+        }
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #141a22;
+            font-family: Segoe UI, Arial, sans-serif;
+            color: #eef3f8
+        }
+
+        .panel {
+            position: fixed;
+            background: rgba(12, 18, 28, .78);
+            border: 1px solid rgba(255, 255, 255, .14);
+            border-radius: 12px;
+            padding: 12px;
+            backdrop-filter: blur(6px);
+            font-size: 13px
+        }
+
+        #ui {
+            top: 12px;
+            left: 12px;
+            width: 265px;
+            max-height: calc(100vh - 24px);
+            overflow: auto
+        }
+
+        h1 {
+            font-size: 16px;
+            margin: 0 0 8px
+        }
+
+        button {
+            background: #2b3a50;
+            color: #fff;
+            border: 0;
+            border-radius: 7px;
+            padding: 7px 9px;
+            cursor: pointer;
+            font-size: 12px
+        }
+
+        button:hover {
+            filter: brightness(1.25)
+        }
+
+        .row {
+            display: flex;
+            gap: 6px;
+            margin: 6px 0
+        }
+
+        .row button {
+            flex: 1
+        }
+
+        input[type=range] {
+            width: 100%
+        }
+
+        .count {
+            display: flex;
+            justify-content: space-between;
+            padding: 4px 8px;
+            border-radius: 6px;
+            margin: 3px 0
+        }
+
+        #lcdHud {
+            bottom: 12px;
+            right: 12px;
+            font: 14px Consolas, monospace;
+            background: #0b3d91;
+            white-space: pre;
+            line-height: 1.45
+        }
+
+        #logBox {
+            bottom: 12px;
+            left: 290px;
+            width: 360px;
+            height: 118px;
+            overflow: hidden;
+            font: 12px Consolas, monospace;
+            color: #9dffa8
+        }
+
+        #err {
+            display: none;
+            position: fixed;
+            inset: 30% 20%;
+            background: #7a1f1f;
+            padding: 20px;
+            border-radius: 10px
+        }
+
+        @media(max-width:900px) {
+
+            #logBox,
+            #lcdHud {
+                display: none
+            }
+
+            #ui {
+                width: 220px;
+                max-height: 55vh
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div id="ui" class="panel">
+        <h1>♻️ EcoSort</h1>
+        <button id="auto" style="width:100%">Auto Spawn: ON</button>
+        <div style="margin-top:8px">Spawn manual:</div>
+        <div class="row">
+            <button data-s="organik" style="background:#237a3b">Organik</button>
+            <button data-s="non" style="background:#8a6d00">Nonorganik</button>
+            <button data-s="b3" style="background:#6b2fa0">B3</button>
+        </div>
+        <label>Kecepatan conveyor: <b id="spdTxt">1.6</b></label>
+        <input id="spd" type="range" min="0.5" max="4" step="0.1" value="1.6">
+        <div class="count" style="background:#1d5c30">Organik (kiri)<b id="c_organik">0</b></div>
+        <div class="count" style="background:#6e5800">Nonorganik (kanan)<b id="c_non">0</b></div>
+        <div class="count" style="background:#54267d">B3 (belakang)<b id="c_b3">0</b></div>
+        <div class="row"><button id="empty">Kosongkan Tong</button><button id="reset">Reset</button></div>
+        <div class="row"><button data-v="utama">Utama</button><button data-v="atas">Atas</button><button
+                data-v="alat">Elektronik</button></div>
+        <small>Putar: klik kiri + geser. Zoom: scroll. Geser: klik kanan.</small>
+    </div>
+    <div id="lcdHud" class="panel"></div>
+    <div id="logBox" class="panel"></div>
+    <div id="err">Three.js gagal dimuat. Pastikan internet aktif, lalu muat ulang halaman (Chrome/Edge).</div>
+
+    <script>
+        setTimeout(() => { if (!window.ecoReady) document.getElementById('err').style.display = 'block'; }, 8000);
+    </script>
+    <script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        /* ===== 1. SCENE, KAMERA, CAHAYA ===== */
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1b2430);
+        const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.body.appendChild(renderer.domElement);
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        const VIEWS = {
+            utama: [[11, 11, 13], [0, 1, 0]],
+            atas: [[0, 22, 0.1], [0, 0, 0]],
+            alat: [[5.5, 6, 11], [4, 2, 4.5]]
+        };
+        function setView(n) { camera.position.set(...VIEWS[n][0]); controls.target.set(...VIEWS[n][1]); controls.update(); }
+        setView('utama');
+
+        scene.add(new THREE.HemisphereLight(0xdfeaff, 0x30343a, 1.3));
+        const sun = new THREE.DirectionalLight(0xffffff, 2);
+        sun.position.set(6, 14, 8);
+        sun.castShadow = true;
+        sun.shadow.mapSize.set(2048, 2048);
+        Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14 });
+        scene.add(sun);
+
+        /* ===== 2. FUNGSI BANTU ===== */
+        const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: .6, ...extra });
+        function mesh(geo, material, x = 0, y = 0, z = 0, parent = scene) {
+            const m = new THREE.Mesh(geo, material);
+            m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+            parent.add(m); return m;
+        }
+        const box = (w, h, d, c, x, y, z, p) => mesh(new THREE.BoxGeometry(w, h, d), mat(c), x, y, z, p);
+        const cyl = (r, h, c, x, y, z, p) => mesh(new THREE.CylinderGeometry(r, r, h, 24), mat(c), x, y, z, p);
+        function label(text, x, y, z, scale = 1) {
+            const cv = document.createElement('canvas'); cv.width = 512; cv.height = 96;
+            const g = cv.getContext('2d');
+            g.fillStyle = 'rgba(0,0,0,.72)'; g.fillRect(0, 0, 512, 96);
+            g.fillStyle = '#fff'; g.font = 'bold 40px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
+            g.fillText(text, 256, 48, 496);
+            const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false }));
+            s.position.set(x, y, z); s.scale.set(2 * scale, .375 * scale, 1); scene.add(s); return s;
+        }
+        function wire(color, a, b) {
+            const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
+            const mid = A.clone().lerp(B, .5); mid.y = Math.max(A.y, B.y) + 1;
+            mesh(new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(A, mid, B), 40, .022, 6), mat(color), 0, 0, 0);
+        }
+
+        /* ===== 3. LANTAI & CONVEYOR (depan z=+9, belakang z=-6) ===== */
+        const floor = mesh(new THREE.PlaneGeometry(40, 40), mat(0x3a4350), 0, 0, 0);
+        floor.rotation.x = -Math.PI / 2;
+        box(2.5, .25, 15, 0x59636f, 0, 1.82, 1.5);
+        for (const z of [8.5, 4, 0, -3, -5.5]) for (const x of [-1.1, 1.1]) box(.18, 1.7, .18, 0x8993a0, x, .85, z);
+
+        const beltCanvas = document.createElement('canvas'); beltCanvas.width = 64; beltCanvas.height = 64;
+        const bg = beltCanvas.getContext('2d');
+        bg.fillStyle = '#22262b'; bg.fillRect(0, 0, 64, 64); bg.fillStyle = '#454c55'; bg.fillRect(0, 0, 64, 8);
+        const beltTex = new THREE.CanvasTexture(beltCanvas);
+        beltTex.wrapS = beltTex.wrapT = THREE.RepeatWrapping; beltTex.repeat.set(1, 20);
+        const belt = mesh(new THREE.PlaneGeometry(2.4, 15), new THREE.MeshStandardMaterial({ map: beltTex, roughness: .9 }), 0, 1.955, 1.5);
+        belt.rotation.x = -Math.PI / 2;
+        const rollers = [9, -6].map(z => { const r = cyl(.18, 2.6, 0x9aa4b0, 0, 1.76, z); r.rotation.z = Math.PI / 2; return r; });
+
+        /* ===== 4. PAGAR PEMBATAS (ada celah di kiri & kanan) ===== */
+        function fence(x, z1, z2) {
+            const len = z1 - z2, mid = (z1 + z2) / 2;
+            for (const y of [2.2, 2.45]) box(.06, .07, len, 0xd9dee5, x, y, mid);
+            const n = Math.max(1, Math.round(len / 1.2));
+            for (let i = 0; i <= n; i++) box(.09, .65, .09, 0xd9dee5, x, 2.23, z1 - len * i / n);
+        }
+        fence(1.28, 9, -1.4); fence(1.28, -3.2, -6);   // kanan
+        fence(-1.28, 9, 2.3); fence(-1.28, 0.4, -6);   // kiri
+
+        /* ===== 5. LENGAN PAGAR DIGERAKKAN SERVO 9G ===== */
+        const GATE_ANGLE = Math.asin(2.3 / 3);
+        function makeGate(side, z) {               // side +1: engsel di kanan, -1: di kiri
+            const pivot = new THREE.Group(); pivot.position.set(1.15 * side, 2.2, z); scene.add(pivot);
+            box(.1, .42, 3, 0xff7a1a, 0, 0, -1.5, pivot);
+            box(.42, .34, .3, 0x1565c0, 1.4 * side, 2.15, z + .1);   // badan servo
+            cyl(.06, .3, 0xeeeeee, 1.15 * side, 2.45, z);         // poros
+            return { pivot, side, z, target: 0 };
+        }
+        const gates = { organik: makeGate(1, 3.2), non: makeGate(-1, -0.4) };
+        label('Servo 1 (ke KIRI)', 2.1, 3.0, 3.3, .85);
+        label('Servo 2 (ke KANAN)', -2.1, 3.0, -0.3, .85);
+
+        /* ===== 6. SENSOR LOGAM & SENSOR CAHAYA ===== */
+        const Z_METAL = 6.0, Z_LIGHT = 4.8;
+        for (const x of [-1.45, 1.45]) box(.14, 1.8, .14, 0x9aa4b0, x, 2.6, Z_METAL);
+        box(3.05, .14, .14, 0x9aa4b0, 0, 3.5, Z_METAL);
+        cyl(.17, .8, 0xc9ced6, 0, 3.05, Z_METAL);
+        const metalTip = cyl(.18, .16, 0x1e88e5, 0, 2.62, Z_METAL);
+        label('Sensor Logam (Induktif)', 0, 3.95, Z_METAL);
+
+        box(.28, .4, .35, 0x333b45, -1.5, 2.3, Z_LIGHT);
+        box(.28, .4, .35, 0x1b5e20, 1.5, 2.3, Z_LIGHT);
+        const lamp = mesh(new THREE.SphereGeometry(.09), mat(0xffffcc, { emissive: 0xffee66 }), -1.33, 2.3, Z_LIGHT);
+        const beam = mesh(new THREE.CylinderGeometry(.025, .025, 2.7), new THREE.MeshBasicMaterial({ color: 0xff3333, transparent: true, opacity: .65 }), 0, 2.3, Z_LIGHT);
+        beam.rotation.z = Math.PI / 2; beam.castShadow = false;
+        const ldr = cyl(.1, .05, 0xcc4400, 1.34, 2.3, Z_LIGHT); ldr.rotation.z = Math.PI / 2;
+        label('Lampu', -2.2, 2.75, Z_LIGHT, .55);
+        label('Sensor Cahaya (LDR)', 2.5, 2.75, Z_LIGHT - .1, .85);
+
+        /* ===== 7. TONG SAMPAH + SENSOR ULTRASONIK HC-SR04 ===== */
+        const CAP = 8;
+        const TYPES = {
+            organik: { nama: 'ORGANIK', color: 0x2e9e4f, pos: [-2.7, 0, 1.0] },
+            non: { nama: 'NONORGANIK', color: 0xe3b505, pos: [2.7, 0, -2.7] },
+            b3: { nama: 'B3', color: 0x8e44ad, pos: [0, 0, -7.3] }
+        };
+        for (const [key, t] of Object.entries(TYPES)) {
+            const [x, , z] = t.pos;
+            const wallMat = mat(t.color, { transparent: true, opacity: .62 });
+            mesh(new THREE.BoxGeometry(1.8, .1, 1.8), mat(t.color), x, .05, z);
+            for (const s of [-.87, .87]) {
+                mesh(new THREE.BoxGeometry(.07, 1.5, 1.8), wallMat, x + s, .8, z);
+                mesh(new THREE.BoxGeometry(1.8, 1.5, .07), wallMat, x, .8, z + s);
+            }
+            // sensor ultrasonik di atas tong, menghadap ke bawah untuk mengukur isi
+            const sx = x + (key === 'organik' ? -.9 : key === 'non' ? .9 : 0);
+            const sz = z + (key === 'b3' ? -.9 : 0);
+            box(.08, 1.2, .08, 0x9aa4b0, sx, 2.0, sz);
+            const ux = (sx + x) / 2, uz = (sz + z) / 2;
+            box(Math.abs(sx - x) / 2 + .08, .06, Math.abs(sz - z) / 2 + .08, 0x9aa4b0, (sx + ux) / 2, 2.6, (sz + uz) / 2);
+            box(.55, .08, .3, 0x1565c0, ux, 2.55, uz);
+            for (const d of [-.13, .13]) cyl(.09, .14, 0xd0d4da, ux + d, 2.45, uz);
+            label('HC-SR04', ux, 2.9, uz, .6);
+            label('TONG ' + t.nama, x, .8, z + 1.0, .9);
+            t.sensor = [ux, 2.6, uz];
+        }
+
+        /* ===== 8. PANEL ELEKTRONIK: ARDUINO, DRIVER, LCD, GEAR MOTOR ===== */
+        box(3.2, .14, 3.2, 0x8d6e4f, 4.2, 1.5, 4.8);
+        for (const x of [2.8, 5.6]) for (const z of [3.4, 6.2]) box(.14, 1.45, .14, 0x6d533a, x, .72, z);
+        // Arduino Uno
+        box(1.5, .1, 1.1, 0x00838f, 3.8, 1.65, 4.5);
+        box(.8, .12, .22, 0x111111, 3.9, 1.76, 4.7);
+        box(.35, .22, .32, 0xcfd4da, 3.1, 1.81, 4.25);
+        box(.3, .2, .26, 0x151515, 3.1, 1.8, 4.8);
+        box(1.1, .14, .08, 0x111111, 3.95, 1.77, 4.02);
+        box(.95, .14, .08, 0x111111, 4.0, 1.77, 4.98);
+        label('Arduino Uno (otak)', 3.8, 2.35, 4.5, .85);
+        // Driver motor L298N
+        box(.8, .1, .8, 0xb71c1c, 5.2, 1.65, 4.3);
+        box(.5, .4, .18, 0x1a1a1a, 5.2, 1.9, 4.15);
+        label('Driver L298N', 5.4, 2.45, 4.1, .65);
+        // LCD I2C 20x4
+        box(2.1, 1.0, .12, 0x1b5e20, 4.2, 2.1, 6.0);
+        const lcdCv = document.createElement('canvas'); lcdCv.width = 512; lcdCv.height = 224;
+        const lcdG = lcdCv.getContext('2d');
+        const lcdTex = new THREE.CanvasTexture(lcdCv); lcdTex.colorSpace = THREE.SRGBColorSpace;
+        mesh(new THREE.PlaneGeometry(1.9, .83), new THREE.MeshBasicMaterial({ map: lcdTex }), 4.2, 2.1, 6.065);
+        label('LCD I2C', 4.2, 2.85, 6.0, .6);
+        // Gear motor di roller depan
+        box(.55, .38, .4, 0xf2c200, 1.65, 1.76, 9);
+        const dc = cyl(.17, .45, 0xb8bec6, 2.12, 1.76, 9); dc.rotation.z = Math.PI / 2;
+        label('Gear Motor', 2.2, 2.3, 9, .65);
+        // Kabel jumper
+        wire(0x2196f3, [3.4, 1.8, 4.02], [0, 3.5, Z_METAL]);
+        wire(0xff9800, [3.6, 1.8, 4.02], [1.5, 2.5, Z_LIGHT]);
+        wire(0xffeb3b, [3.8, 1.8, 4.02], [1.4, 2.35, 3.3]);
+        wire(0xffeb3b, [4.0, 1.8, 4.02], [-1.4, 2.35, -0.3]);
+        wire(0x4caf50, [4.2, 1.8, 4.02], TYPES.organik.sensor);
+        wire(0x9c27b0, [4.4, 1.8, 4.02], TYPES.non.sensor);
+        wire(0xf44336, [4.5, 1.8, 4.02], TYPES.b3.sensor);
+        wire(0xffffff, [4.2, 1.8, 4.98], [4.2, 2.2, 5.93]);
+        wire(0xe91e63, [4.45, 1.8, 4.7], [5.0, 1.75, 4.4]);
+        wire(0xf44336, [5.4, 1.75, 4.5], [2.3, 1.8, 9]);
+
+        /* ===== 9. MEMBUAT SAMPAH ===== */
+        function makeTrash(type) {
+            const g = new THREE.Group(), alt = Math.random() < .5;
+            if (type === 'organik') {
+                if (alt) { // apel hijau
+                    mesh(new THREE.SphereGeometry(.33, 20, 16), mat(0x43a047), 0, .33, 0, g);
+                    cyl(.035, .2, 0x5d4037, 0, .72, 0, g);
+                } else { // pisang mentah
+                    const b = mesh(new THREE.TorusGeometry(.32, .11, 12, 20, Math.PI * .9), mat(0x7cb342), 0, .12, -.1, g);
+                    b.rotation.x = -Math.PI / 2;
+                }
+            } else if (type === 'non') { // botol plastik
+                const pl = mat(0xffd426, { transparent: true, opacity: .7, roughness: .2 });
+                mesh(new THREE.CylinderGeometry(.22, .22, .65, 20), pl, 0, .33, 0, g);
+                mesh(new THREE.CylinderGeometry(.09, .22, .18, 20), pl, 0, .74, 0, g);
+                cyl(.1, .1, 0xffffff, 0, .88, 0, g);
+            } else { // baterai (mengandung logam)
+                mesh(new THREE.CylinderGeometry(.24, .24, .6, 24), mat(0x8e44ad, { metalness: .5, roughness: .3 }), 0, .3, 0, g);
+                cyl(.245, .12, 0xcfd4da, 0, .12, 0, g);
+                cyl(.09, .1, 0xcfd4da, 0, .65, 0, g);
+            }
+            g.position.set(0, 1.96, 8.3); scene.add(g); return g;
+        }
+
+        /* ===== 10. STATUS & LOGIKA "ARDUINO" ===== */
+        let items = [], queue = [], auto = true, speed = 1.6, timer = 0, status = 'SIAP';
+        const total = { organik: 0, non: 0, b3: 0 }, fill = { organik: 0, non: 0, b3: 0 };
+        const logs = [];
+        function log(msg) {
+            logs.unshift('> ' + msg); logs.length = Math.min(logs.length, 6);
+            document.getElementById('logBox').innerHTML = logs.join('<br>');
+        }
+        function updateLCD() {
+            const line = (n, k) => `${n.padEnd(4)}:${String(total[k]).padStart(3)}  isi ${String(Math.round(fill[k] / CAP * 100)).padStart(3)}%`;
+            const rows = ['EcoSort ' + status, line('ORG', 'organik'), line('NON', 'non'), line('B3', 'b3')];
+            lcdG.fillStyle = '#1246b5'; lcdG.fillRect(0, 0, 512, 224);
+            lcdG.fillStyle = '#e8f4ff'; lcdG.font = 'bold 32px Consolas, monospace';
+            rows.forEach((r, i) => lcdG.fillText(r, 16, 46 + i * 52));
+            lcdTex.needsUpdate = true;
+            document.getElementById('lcdHud').textContent = rows.join('\n');
+            for (const k in total) document.getElementById('c_' + k).textContent = total[k];
+        }
+        function emptyBin(k) {                  // buang isi satu tong, hitungan total tetap
+            items.filter(i => i.done && i.dest === k).forEach(i => scene.remove(i.mesh));
+            items = items.filter(i => !(i.done && i.dest === k));
+            fill[k] = 0; log(`Tong ${TYPES[k].nama} dikosongkan otomatis`);
+        }
+
+        // Hasil bacaan sensor -> keputusan
+        function decide(metal, lightPasses) {
+            if (metal) return 'b3';               // ada logam -> lurus ke belakang
+            if (lightPasses) return 'non';        // tembus cahaya -> kanan
+            return 'organik';                    // menghalangi cahaya -> kiri
+        }
+
+        function updateItem(it, dt) {
+            const p = it.mesh.position;
+            if (it.fall) {                          // animasi jatuh ke tong
+                it.t = Math.min(1, it.t + dt / .7);
+                p.lerpVectors(it.from, it.to, it.t);
+                p.y = it.from.y + (it.to.y - it.from.y) * it.t * it.t;
+                if (it.t >= 1) {
+                    it.done = true; total[it.dest]++; fill[it.dest]++;
+                    const d = 20 - fill[it.dest] * 2;
+                    log(`HC-SR04 ${TYPES[it.dest].nama}: jarak ${d} cm`);
+                    status = 'SIAP';
+                    if (fill[it.dest] >= CAP) emptyBin(it.dest);
+                    updateLCD();
+                }
+                return;
+            }
+            p.z -= speed * dt;
+            if (it.metal === null && p.z <= Z_METAL) {
+                it.metal = it.type === 'b3';
+                log('Sensor logam: ' + (it.metal ? 'TERDETEKSI' : 'tidak ada'));
+            }
+            if (it.dest === null && p.z <= Z_LIGHT) {
+                const passes = it.type === 'non';
+                log('LDR: cahaya ' + (passes ? 'tembus' : 'terhalang'));
+                it.dest = decide(it.metal, passes);
+                log('Arduino: ' + TYPES[it.dest].nama);
+                status = '> ' + TYPES[it.dest].nama; updateLCD();
+            }
+            const gate = gates[it.dest];
+            if (gate && p.z < gate.z + 1.2) {      // sampah meluncur mengikuti lengan pagar
+                gate.target = GATE_ANGLE * gate.side;
+                const reach = gate.z - p.z;
+                if (reach > 0) {
+                    const edge = 1.15 - reach * 1.19 - .35;
+                    p.x = gate.side > 0 ? Math.min(p.x, edge) : Math.max(p.x, -edge);
+                }
+            }
+            if (Math.abs(p.x) > 1.3 || p.z < -6.1) {
+                const [x, , z] = TYPES[it.dest].pos, n = fill[it.dest];
+                it.fall = true; it.t = 0; it.from = p.clone();
+                it.to = new THREE.Vector3(x + (n % 3 - 1) * .45, .1 + Math.floor(n / 3) * .35, z + (Math.random() - .5) * .8);
+            }
+        }
+
+        /* ===== 11. TOMBOL ===== */
+        let turn = 0;
+        const nextType = () => ['organik', 'non', 'b3'][turn++ % 3];
+        document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { if (queue.length < 5) queue.push(b.dataset.s); });
+        document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => setView(b.dataset.v));
+        document.getElementById('auto').onclick = e => { auto = !auto; e.target.textContent = 'Auto Spawn: ' + (auto ? 'ON' : 'OFF'); };
+        document.getElementById('spd').oninput = e => { speed = +e.target.value; document.getElementById('spdTxt').textContent = speed; };
+        function emptyBins() {
+            items.filter(i => i.done).forEach(i => scene.remove(i.mesh));
+            items = items.filter(i => !i.done);
+            for (const k in fill) fill[k] = 0;
+            status = 'SIAP'; updateLCD(); log('Semua tong dikosongkan');
+        }
+        document.getElementById('empty').onclick = emptyBins;
+        document.getElementById('reset').onclick = () => {
+            items.forEach(i => scene.remove(i.mesh)); items = []; queue = []; timer = 0; turn = 0;
+            for (const k in total) total[k] = fill[k] = 0;
+            logs.length = 0; status = 'SIAP'; updateLCD(); log('Sistem direset');
+        };
+
+        /* ===== 12. LOOP ANIMASI ===== */
+        const clock = new THREE.Clock();
+        function animate() {
+            const dt = Math.min(clock.getDelta(), .05);
+            {
+                beltTex.offset.y += speed * dt * (20 / 15);
+                rollers.forEach(r => r.rotation.x -= speed * dt / .18);
+                // jaga jarak antar sampah agar lengan pagar tidak bertabrakan
+                const clear = !items.some(i => !i.fall && !i.done && i.mesh.position.z > 4.2);
+                timer += dt;
+                if (clear && (queue.length || (auto && timer > 1))) {
+                    const type = queue.length ? queue.shift() : nextType();
+                    items.push({ type, mesh: makeTrash(type), metal: null, dest: null, fall: false, done: false });
+                    timer = 0;
+                }
+            }
+            gates.organik.target = gates.non.target = 0;
+            items.filter(i => !i.done).forEach(i => updateItem(i, dt));
+            for (const g of Object.values(gates))
+                g.pivot.rotation.y += (g.target - g.pivot.rotation.y) * Math.min(1, dt * 14);
+
+            // gerbang sensor berkedip saat sampah lewat
+            const near = z => items.some(i => !i.fall && !i.done && Math.abs(i.mesh.position.z - z) < .35);
+            const blink = Math.sin(clock.elapsedTime * 30) > 0;
+            const m = near(Z_METAL);
+            metalTip.material.emissive.setHex(m && blink ? 0x33bbff : 0x000000);
+            beam.material.color.setHex(near(Z_LIGHT) && blink ? 0xffffff : 0xff3333);
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        addEventListener('resize', () => {
+            camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+            renderer.setSize(innerWidth, innerHeight);
+        });
+        updateLCD(); log('EcoSort siap');
+        renderer.setAnimationLoop(animate);
+        window.ecoReady = true;
+    </script>
+</body>
+
+</html>
